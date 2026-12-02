@@ -16,6 +16,11 @@ export const SANDBOX_IMAGE_PATH = process.env.MARSHAL_FACTORY_SANDBOX_IMAGE ?? j
 
 export const GITHUB_APP_PATH = process.env.MARSHAL_FACTORY_GITHUB_APP ?? join(homedir(), ".config/marshal-factory/github-app.json");
 
+export const RUNNER_LOG_PATH =
+  process.platform === "darwin"
+    ? join(homedir(), "Library/Logs/marshal-factory/runner.log")
+    : join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local/state"), "marshal-factory/runner.log");
+
 const home = (path: string) => path.replace(/^~(?=\/|$)/, homedir());
 
 /** Modal sandboxes, used when the panel's settings say jobs run on Modal. */

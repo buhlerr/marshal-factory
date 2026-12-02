@@ -9,7 +9,7 @@ const { db } = await import("../db/client");
 const { jobs, machines } = await import("../db/schema");
 const { isOnline, heartbeatSchema, inventorySchema, parseHeartbeat } = await import("../lib/machine");
 const { parseConnectStatus, readProjects } = await import("../lib/t3-state");
-const { collectHeartbeat, createBeat, identify, inventoryReporter, parseDf, parseOrigin, parseVmStat, writeHeartbeat, writeInventory } = await import("../runner/heartbeat");
+const { collectHeartbeat, createBeat, identify, inventoryReporter, parseDf, parseMeminfo, parseOrigin, parseVmStat, writeHeartbeat, writeInventory } = await import("../runner/heartbeat");
 const { claimLaunch, releaseLaunch } = await import("../runner/ops");
 const { linearJob } = await import("./fixtures");
 
@@ -34,6 +34,13 @@ assert.deepEqual(
   "df reports available and total from the 1024-blocks table",
 );
 assert.throws(() => parseDf("Filesystem   1024-blocks"), "garbled df throws");
+
+assert.deepEqual(
+  parseMeminfo("MemTotal:       16384000 kB\nMemFree:         1000000 kB\nMemAvailable:    8192000 kB\n"),
+  { usedBytes: 8_192_000 * 1024, totalBytes: 16_384_000 * 1024 },
+  "linux meminfo computes used from MemTotal - MemAvailable",
+);
+assert.throws(() => parseMeminfo("MemTotal: 1000 kB\n"), "meminfo without MemAvailable throws");
 
 assert.equal(parseOrigin("git@github.com:ski043/marshal-factory.git\n"), "ski043/marshal-factory", "an ssh remote");
 assert.equal(parseOrigin("https://github.com/ski043/factory-demo"), "ski043/factory-demo", "an https remote");

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpus, hostname, loadavg, totalmem } from "node:os";
+import { readFileSync, statfsSync } from "node:fs";
+import { cpus, freemem, hostname, loadavg, totalmem } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { eq } from "drizzle-orm";
@@ -18,17 +19,31 @@ const RUNNER_DIR = join(import.meta.dirname, "..");
 const text = async (cmd: string, args: string[], cwd?: string) =>
   (await run(cmd, args, { cwd, timeout: 5_000, maxBuffer: 1024 * 1024 })).stdout;
 
-export type Machine = { id: string; name: string; idFrom: "config" | "ioreg" | "hostname" };
+export type Machine = { id: string; name: string; idFrom: "config" | "ioreg" | "machine-id" | "hostname" };
 
-/** Falls back to the host name when ioreg fails, so the runner starts instead of crash-looping under launchd. */
+/** Falls back to the host name when platform ID lookup fails, so the runner starts instead of crash-looping. */
 export async function identify(override?: string): Promise<Machine> {
-  const name = (await text("scutil", ["--get", "ComputerName"]).then((out) => out.trim(), () => "")) || hostname();
+  const name =
+    (process.platform === "darwin"
+      ? await text("scutil", ["--get", "ComputerName"]).then((out) => out.trim(), () => "")
+      : "") || hostname();
   if (override) return { id: override, name, idFrom: "config" };
-  const uuid = await text("ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]).then(
-    (out) => /"IOPlatformUUID" = "([^"]+)"/.exec(out)?.[1],
-    () => undefined,
-  );
-  return uuid ? { id: uuid, name, idFrom: "ioreg" } : { id: `hostname:${hostname()}`, name, idFrom: "hostname" };
+  if (process.platform === "darwin") {
+    const uuid = await text("ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]).then(
+      (out) => /"IOPlatformUUID" = "([^"]+)"/.exec(out)?.[1],
+      () => undefined,
+    );
+    if (uuid) return { id: uuid, name, idFrom: "ioreg" };
+  } else if (process.platform === "linux") {
+    for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+      try {
+        const id = readFileSync(path, "utf8").trim();
+        if (id) return { id, name, idFrom: "machine-id" };
+      } catch {
+      }
+    }
+  }
+  return { id: `hostname:${hostname()}`, name, idFrom: "hostname" };
 }
 
 let machine: Promise<Machine> | undefined;
@@ -49,6 +64,18 @@ export function parseVmStat(output: string, totalBytes: number) {
   return { usedBytes, totalBytes };
 }
 
+export function parseMeminfo(output: string) {
+  const kb = (field: string) => {
+    const match = new RegExp(`^${field}:\\s+(\\d+)\\s+kB$`, "m").exec(output);
+    if (!match) throw new Error(`/proc/meminfo has no "${field}" line`);
+    return Number(match[1]);
+  };
+  const totalKb = kb("MemTotal");
+  const availableKb = kb("MemAvailable");
+  if (!(totalKb > 0) || availableKb > totalKb) throw new Error("/proc/meminfo reports invalid memory totals");
+  return { usedBytes: (totalKb - availableKb) * 1024, totalBytes: totalKb * 1024 };
+}
+
 export function parseDf(output: string) {
   const [header, row] = output.trim().split("\n");
   if (!header?.startsWith("Filesystem") || !header.includes("1024-blocks") || !row) throw new Error("df output has no 1024-blocks table");
@@ -67,8 +94,17 @@ const settle = <T>(collect: () => Promise<T>) => collect().catch((): typeof UNKN
 export function systemCollectors(capacity: () => Promise<Heartbeat["capacity"]>): HeartbeatCollectors {
   return {
     cpu: async () => ({ load1: loadavg()[0]!, cores: cpus().length }),
-    memory: async () => parseVmStat(await text("vm_stat", []), totalmem()),
-    disk: async () => parseDf(await text("df", ["-k", "/System/Volumes/Data"])),
+    memory: async () => {
+      if (process.platform === "darwin") return parseVmStat(await text("vm_stat", []), totalmem());
+      if (process.platform === "linux") return parseMeminfo(readFileSync("/proc/meminfo", "utf8"));
+      const totalBytes = totalmem();
+      return { usedBytes: totalBytes - freemem(), totalBytes };
+    },
+    disk: async () => {
+      if (process.platform === "darwin") return parseDf(await text("df", ["-k", "/System/Volumes/Data"]));
+      const stats = statfsSync(process.platform === "win32" ? `${process.env.SystemDrive || "C:"}\\` : "/");
+      return { freeBytes: stats.bavail * stats.bsize, totalBytes: stats.blocks * stats.bsize };
+    },
     capacity,
   };
 }
