@@ -125,7 +125,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=${quote(root)}
+WorkingDirectory=${root}
 ExecStart=${quote(bun)} ${quote(join(root, "runner/index.ts"))}
 Restart=always
 RestartSec=10
